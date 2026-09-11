@@ -65,6 +65,9 @@ class EpubReaderActivity final : public ReaderActivity {
   int idlePrewarmOffset = 0;
   bool idlePrewarmBackward = false;
   unsigned long lastRenderCompleteMs = 0;
+#if defined(CROSSPOINT_ENABLE_BOOKORBIT_STATS)
+  unsigned long lastStatsCheckpointMs = 0;
+#endif
 
   // The page a turn is most likely to land on, rendered into PSRAM
   // while the panel runs the current turn's waveform. Trusted only by the
