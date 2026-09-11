@@ -21,6 +21,22 @@ std::string getBookCachePath(const std::string& path) {
   }
   return "";
 }
+
+void removeCacheDir(const std::string& cachePath) {
+  if (Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
+    LOG_ERR("BookCache", "Failed to clear cache: %s", cachePath.c_str());
+  }
+}
+
+void removeBookCaches(const std::string& path, std::string& cachePath) {
+  if (cachePath.empty()) return;
+  removeCacheDir(cachePath);
+  if (FsHelpers::hasEpubExtension(path)) {
+    // Library previews share the reader's cache key, even after the book is deleted.
+    cachePath.insert(cachePath.rfind('/'), "/library");
+    removeCacheDir(cachePath);
+  }
+}
 }  // namespace
 
 bool isBookCacheDirectoryName(const char* name) {
@@ -38,11 +54,8 @@ bool isBookCacheDirectoryName(const char* name) {
 }
 
 void clearBookCache(const std::string& path) {
-  const std::string cachePath = getBookCachePath(path);
-  if (cachePath.empty()) return;
-  if (Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
-    LOG_ERR("BookCache", "Failed to clear cache: %s", cachePath.c_str());
-  }
+  std::string cachePath = getBookCachePath(path);
+  removeBookCaches(path, cachePath);
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
 }
 
@@ -69,11 +82,9 @@ void sleepImageChanged(const char* path) {
 }
 
 bool removeBookFile(const std::string& path) {
-  const std::string cachePath = getBookCachePath(path);
+  std::string cachePath = getBookCachePath(path);
   if (!Storage.remove(path.c_str())) return false;
   sleepImageChanged(path.c_str());
-  if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
-    LOG_ERR("BookCache", "Failed to clear cache after deleting book: %s", cachePath.c_str());
-  }
+  removeBookCaches(path, cachePath);
   return ClippingStore::deleteForFilePath(path, "epub");
 }
