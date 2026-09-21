@@ -211,6 +211,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool applyDeferredReposition();
   void clearDeferredReposition();
   bool pageTurnLocked(bool isForward);  // Caller holds RenderLock.
+  void clearPendingNavigation();
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
