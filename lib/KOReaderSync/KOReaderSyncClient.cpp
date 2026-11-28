@@ -143,6 +143,9 @@ int sendMagicDnsRequest(const char* method, const std::string& url, const std::s
       strcmp(method, "GET") == 0
           ? http->GET()
           : http->sendRequest(method, reinterpret_cast<uint8_t*>(const_cast<char*>(payload.data())), payload.size());
+  if (httpCode <= 0 && transport->lastConnectTailnetFailed()) {
+    KOReaderSyncClient::lastDiagnostic.stage = KOReaderSyncClient::FailureStage::TAILNET;
+  }
   if (responseBody && httpCode > 0) {
     if (maxResponseBytes > 0) {
       responseBody->clear();

@@ -133,7 +133,13 @@ bool TailscaleManager::prepareHost(const char* host, uint16_t port, uint32_t& pe
 void TailscaleManager::shutdown() {
 #if defined(CROSSPOINT_ENABLE_TAILSCALE)
   if (client) {
-    microlink_destroy(client);
+    if (microlink_stop(client) == ESP_OK) {
+      microlink_destroy(client);
+    } else {
+      // Leave the context unfreed and block new starts so wedged workers cannot UAF.
+      LOG_ERR("TAIL", "MicroLink workers did not exit cleanly; disabling Tailscale until restart");
+      shutdownTimedOut = true;
+    }
     client = nullptr;
   }
   priorityPeer = 0;
@@ -206,9 +212,14 @@ void TailscaleManager::consumeAuthKey() {
 }
 
 bool TailscaleManager::start(uint32_t peerIp) {
+  if (shutdownTimedOut) {
+    LOG_ERR("TAIL", "Tailscale disabled after previous teardown timeout; restart required");
+    return false;
+  }
   if (client && priorityPeer == peerIp && microlink_is_connected(client)) return true;
   if (client) {
     shutdown();
+    if (shutdownTimedOut) return false;
   }
   const AuthKeyStatus authKeyStatus = loadAuthKey();
   if (authKeyStatus == AuthKeyStatus::Invalid) return false;
@@ -258,6 +269,7 @@ bool TailscaleManager::start(uint32_t peerIp) {
     LOG_INF("TAIL", "Enrollment succeeded; reconnecting with stored node identity");
     consumeAuthKey();
     shutdown();
+    if (shutdownTimedOut) return false;
   }
   return false;
 }
