@@ -160,6 +160,28 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
   }
   requestUpdate(true);
 
+#if defined(CROSSPOINT_ENABLE_TAILSCALE)
+  // Establish any required tailnet session once up front so stats, highlights,
+  // and progress sync share it and an unreachable tailnet fails fast without
+  // retrying or touching local outbox/EPUB state.
+  {
+    const uint32_t started = millis();
+    if (!TAILSCALE.prepareUrl(KOREADER_STORE.getBaseUrl())) {
+      KOReaderSyncClient::Diagnostic diagnostic;
+      diagnostic.stage = KOReaderSyncClient::FailureStage::TAILNET;
+      diagnostic.code = -1;
+      diagnostic.elapsedMs = millis() - started;
+      {
+        RenderLock lock(*this);
+        state = SYNC_FAILED;
+        describeSyncFailure(KOReaderSyncClient::NETWORK_ERROR, false, diagnostic);
+      }
+      requestUpdate(true);
+      return;
+    }
+  }
+#endif
+
   BookOrbitStats::sync();
 
   {

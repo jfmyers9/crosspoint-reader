@@ -33,6 +33,7 @@ class TailscaleManager {
   uint32_t priorityPeer = 0;
   char authKey[AUTH_KEY_CAPACITY] = {};
   bool authKeyFromStorage = false;
+  bool shutdownTimedOut = false;
 
   AuthKeyStatus loadAuthKey();
   void consumeAuthKey();
