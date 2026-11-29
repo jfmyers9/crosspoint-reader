@@ -7,11 +7,13 @@
     "srcFilter": [
       "+<wireguard.c>",
       "+<wireguardif.c>",
+      "+<wireguard-filter.c>",
       "+<crypto.c>",
       "+<crypto/refc/blake2s.c>",
       "+<crypto/refc/chacha20.c>",
       "+<crypto/refc/chacha20poly1305.c>",
-      "+<crypto/refc/poly1305-donna.c>"
+      "+<crypto/refc/poly1305-donna.c>",
+      "+<crypto/refc/x25519.c>"
     ]
   }
 }
