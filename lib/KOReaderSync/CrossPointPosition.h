@@ -19,3 +19,19 @@ struct CrossPointPosition {
   bool hasResolvedSpineIndex = false;  // Spine came from local state or a content anchor, not percentage
   bool hasMappedPage = false;          // Page came from local layout data, not percentage scaling
 };
+
+struct LocalSyncPosition {
+  enum class Source : uint8_t { Reader, Footnote, UnresolvedFootnote };
+
+  CrossPointPosition position;
+  Source source = Source::Reader;
+
+  static LocalSyncPosition fromFootnote(const CrossPointPosition& anchor, int spineCount) {
+    const bool valid = anchor.spineIndex >= 0 && anchor.spineIndex < spineCount && anchor.pageNumber >= 0 &&
+                       anchor.pageNumber < anchor.totalPages;
+    return {anchor, valid ? Source::Footnote : Source::UnresolvedFootnote};
+  }
+
+  bool canUpload() const { return source != Source::UnresolvedFootnote; }
+  bool canApplyRemoteAutomatically() const { return source == Source::Reader; }
+};

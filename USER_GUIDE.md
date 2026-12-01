@@ -704,6 +704,8 @@ If the device sleeps or you close the book after following a link, the book reop
 
 While reading a footnote or endnote excursion, **KOReader Sync** (both manual **Sync Progress** and **Sync On Sleep**) and Library reading status stay anchored to the main-text location where you jumped from instead of pushing an inflated endnote percentage from the back of the book. Your current page inside the footnote still resumes locally on this device across sleeps, while another device synced mid-footnote opens at the main-text anchor before the footnote. Applying remote progress from sync clears the saved return stack.
 
+If the saved main-text position is unavailable, CrossPoint skips the progress upload. When a newer remote position is available during a footnote, **Smart Sync** asks before applying it. Back out of the prompt to continue reading the note.
+
 ### Dictionary Lookup
 
 Words on the current page can be looked up in an offline StarDict dictionary stored on the SD card. Copy a dictionary to the `/dictionaries/` folder, select it in **Settings → Reader → Dictionary**, then start a lookup by choosing **Look Up** in the **[Reader Menu](#5-reader-menu)** (or by holding **Confirm**, if the **Menu long press** setting in **[Controls Settings](#363-controls)** is set to "Dictionary"). Use **Left/Right** to highlight a word and press **Confirm** to show its definition.

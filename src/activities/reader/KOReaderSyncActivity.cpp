@@ -44,7 +44,7 @@ constexpr fui::ActionId ACTION_ROW = 1;
 }  // namespace
 
 KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                           const std::string& epubPath, CrossPointPosition localPosition,
+                                           const std::string& epubPath, LocalSyncPosition localPosition,
                                            SavedProgressPosition localKoPos, std::string localChapterName,
                                            const bool pluginEventsOnly)
     : Activity("KOReaderSync", renderer, mappedInput),
@@ -122,6 +122,15 @@ void KOReaderSyncActivity::completeAlreadySynced() {
     state = SYNC_COMPLETE;
   }
   markAutoReturn();
+  requestUpdate(true);
+}
+
+void KOReaderSyncActivity::deferProgressSync() {
+  LOG_INF("KOSync", "Main-text position unavailable, skipping progress upload");
+  {
+    RenderLock lock(*this);
+    state = SYNC_DEFERRED;
+  }
   requestUpdate(true);
 }
 
@@ -240,6 +249,10 @@ void KOReaderSyncActivity::performSync() {
           localProgress.percentage, remoteProgress.percentage, remoteProgress.progress.c_str());
 
   if (result == KOReaderSyncClient::NOT_FOUND) {
+    if (!localPosition.canUpload()) {
+      deferProgressSync();
+      return;
+    }
     if (smartSyncEnabled()) {
       LOG_DBG("KOSync", "Smart sync: no remote progress found for known document hashes; uploading local %.6f",
               localProgress.percentage);
@@ -288,8 +301,9 @@ void KOReaderSyncActivity::performSync() {
       // The standard KOReader progress XPath is the authoritative content anchor.
       // The CrossPoint server's existing rich page hints remain a legacy fallback.
       const SavedProgressPosition koPos = {progress.progress, progress.percentage};
-      CrossPointPosition mapped =
-          ProgressMapper::toCrossPoint(epub, koPos, renderer, localPosition.spineIndex, localPosition.totalPages);
+      const int currentSpine = localPosition.canUpload() ? localPosition.position.spineIndex : -1;
+      const int currentPages = localPosition.canUpload() ? localPosition.position.totalPages : 0;
+      CrossPointPosition mapped = ProgressMapper::toCrossPoint(epub, koPos, renderer, currentSpine, currentPages);
       if (!mapped.hasVisibleTextOffset && progress.position.has_value()) {
         // toCrossPoint above already tried koPos.xpath; if the rich position carries the same XPath,
         // tell fromRichPosition to skip re-resolving it and use its page hints directly.
@@ -316,7 +330,9 @@ void KOReaderSyncActivity::performSync() {
   }
 
   const ProgressComparison comparison =
-      compareProgress(localPosition, localProgress.percentage, remotePosition, remoteProgress.percentage);
+      localPosition.canUpload()
+          ? compareProgress(localPosition.position, localProgress.percentage, remotePosition, remoteProgress.percentage)
+          : ProgressComparison::Unknown;
   if (smartSyncEnabled()) {
     LOG_DBG("KOSync", "Smart decision: doc=%s result=%d local=%.6f remote=%.6f remoteXpath=%s mapped=%d/%d",
             primaryHash.c_str(), static_cast<int>(comparison), localProgress.percentage, remoteProgress.percentage,
@@ -329,8 +345,12 @@ void KOReaderSyncActivity::performSync() {
         performUpload();
         return;
       case ProgressComparison::RemoteAhead:
-        saveProgressAndReturn(remotePosition.spineIndex, remotePosition.pageNumber);
-        return;
+        if (localPosition.canApplyRemoteAutomatically()) {
+          saveProgressAndReturn(remotePosition.spineIndex, remotePosition.pageNumber);
+          return;
+        }
+        LOG_DBG("KOSync", "Smart sync: waiting for confirmation to leave the footnote");
+        break;
       case ProgressComparison::Unknown:
         LOG_DBG("KOSync", "Smart sync comparison unknown; opening manual selection");
         break;
@@ -348,6 +368,10 @@ void KOReaderSyncActivity::performSync() {
 }
 
 void KOReaderSyncActivity::performUpload() {
+  if (!localPosition.canUpload()) {
+    deferProgressSync();
+    return;
+  }
   {
     RenderLock lock(*this);
     state = UPLOADING;
@@ -361,7 +385,7 @@ void KOReaderSyncActivity::performUpload() {
   if (KOREADER_STORE.getSendMetadata()) ensureEpubLoaded();
   // localProgress was pre-computed in EpubReaderActivity before the Epub was released.
   const KOReaderProgress progress =
-      syncEngine::localProgress(documentHash, epubPath, epub.get(), localPosition, localProgress);
+      syncEngine::localProgress(documentHash, epubPath, epub.get(), localPosition.position, localProgress);
 
   // Release the Epub before the network call so the TLS handshake has enough free heap
   // (consistent with the release-before-sync pattern in performSync); nothing below needs it.
@@ -507,6 +531,7 @@ void KOReaderSyncActivity::onResultRow(const fui::ActionEvent& event, void* user
   self->app.clearTapFlash();
   if (self->state == SHOWING_RESULT) {
     if (event.value < 0 || event.value > 1) return;
+    if (event.value == 1 && !self->localPosition.canUpload()) return;
     self->selectedOption = event.value;
     self->chooseResultOption();
   } else if (self->state == NO_REMOTE_PROGRESS) {
@@ -541,20 +566,9 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
     const std::string remoteChapter =
         (remoteTocIndex >= 0) ? epub->getTocItem(remoteTocIndex).title
                               : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remotePosition.spineIndex + 1));
-    char localChapterFallback[32];
-    const char* localChapter = localChapterName.c_str();
-    if (localChapterName.empty()) {
-      snprintf(localChapterFallback, sizeof(localChapterFallback), "%s%d", tr(STR_SECTION_PREFIX),
-               localPosition.spineIndex + 1);
-      localChapter = localChapterFallback;
-    }
-
     char remoteVal[64];
     snprintf(remoteVal, sizeof(remoteVal), tr(STR_PAGE_OVERALL_FORMAT), remotePosition.pageNumber + 1,
              remoteProgress.percentage * 100);
-    char localVal[64];
-    snprintf(localVal, sizeof(localVal), tr(STR_PAGE_TOTAL_OVERALL_FORMAT), localPosition.pageNumber + 1,
-             localPosition.totalPages, localProgress.percentage * 100);
     char deviceStr[80];
     deviceStr[0] = '\0';
     if (!remoteProgress.device.empty()) {
@@ -591,8 +605,23 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
     if (deviceStr[0] != '\0') detailLine(deviceStr);
     screen.spacer(screen.theme().spaceLg);
     labelLine(tr(STR_LOCAL_LABEL));
-    detailLine(localChapter);
-    detailLine(localVal);
+    if (localPosition.canUpload()) {
+      const CrossPointPosition& position = localPosition.position;
+      char localChapterFallback[32];
+      const char* localChapter = localChapterName.c_str();
+      if (localChapterName.empty()) {
+        snprintf(localChapterFallback, sizeof(localChapterFallback), "%s%d", tr(STR_SECTION_PREFIX),
+                 position.spineIndex + 1);
+        localChapter = localChapterFallback;
+      }
+      char localVal[64];
+      snprintf(localVal, sizeof(localVal), tr(STR_PAGE_TOTAL_OVERALL_FORMAT), position.pageNumber + 1,
+               position.totalPages, localProgress.percentage * 100);
+      detailLine(localChapter);
+      detailLine(localVal);
+    } else {
+      detailLine(tr(STR_SYNC_MAIN_TEXT_UNAVAILABLE));
+    }
 
     // Two themed action rows flowing directly below the labels (not anchored to
     // the bottom). Rendered through the list component so they inherit the
@@ -610,7 +639,7 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
     actions[1].actionValue = 1;
     fui::ListProps actionProps;
     actionProps.items = actions;
-    actionProps.count = 2;
+    actionProps.count = localPosition.canUpload() ? 2 : 1;
     actionProps.selectedIndex = static_cast<int16_t>(selectedOption);
     actionProps.action = ACTION_ROW;
     actionProps.inputMask = fui::InputTouch;  // physical buttons stay in loop()
@@ -628,7 +657,8 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
     // the same padding around its icon/label as every other list in the UI; the
     // labels above are indented to match this content-left.
     const auto actionsBand =
-        static_cast<int16_t>(actionRowHeight * 2 + screen.theme().listRowGap + screen.theme().spaceSm);
+        static_cast<int16_t>(actionRowHeight * actionProps.count + screen.theme().listRowGap * (actionProps.count - 1) +
+                             screen.theme().spaceSm);
     screen.list(actionProps, actionsBand);
     return;
   }
@@ -698,7 +728,9 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     // (themed rows, tap-flash); the header above shows "Progress Found".
     renderUi();
 
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    const auto labels =
+        mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), localPosition.canUpload() ? tr(STR_DIR_UP) : "",
+                              localPosition.canUpload() ? tr(STR_DIR_DOWN) : "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();
     return;
@@ -714,12 +746,17 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     return;
   }
 
-  if (state == UPLOAD_COMPLETE || state == SYNC_COMPLETE) {
-    UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top,
-                              state == UPLOAD_COMPLETE ? tr(STR_UPLOAD_SUCCESS) : tr(STR_ALREADY_SYNCED), true,
-                              EpdFontFamily::BOLD);
+  if (state == UPLOAD_COMPLETE || state == SYNC_COMPLETE || state == SYNC_DEFERRED) {
+    const bool deferred = state == SYNC_DEFERRED;
+    const char* message = deferred                   ? tr(STR_SYNC_MAIN_TEXT_UNAVAILABLE)
+                          : state == UPLOAD_COMPLETE ? tr(STR_UPLOAD_SUCCESS)
+                                                     : tr(STR_ALREADY_SYNCED);
+    UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top, message, true, EpdFontFamily::BOLD);
+    if (deferred) {
+      UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top + 40, tr(STR_SYNC_RETURN_TO_MAIN_TEXT));
+    }
     if (highlightSyncWarning) {
-      UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top + 40, highlightSyncWarning);
+      UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top + (deferred ? 80 : 40), highlightSyncWarning);
     }
 
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_DONE), "", "");
@@ -746,7 +783,8 @@ void KOReaderSyncActivity::render(RenderLock&&) {
 }
 
 void KOReaderSyncActivity::loop() {
-  if (state == NO_CREDENTIALS || state == SYNC_FAILED || state == UPLOAD_COMPLETE || state == SYNC_COMPLETE) {
+  if (state == NO_CREDENTIALS || state == SYNC_FAILED || state == UPLOAD_COMPLETE || state == SYNC_COMPLETE ||
+      state == SYNC_DEFERRED) {
     if (autoReturnAt != 0 && millis() >= autoReturnAt) {
       returnToReader();
       return;
@@ -766,10 +804,10 @@ void KOReaderSyncActivity::loop() {
     if (route) return;  // dispatched to onResultRow
 
     // Navigate the two options with physical buttons.
-    if (mappedInput.wasReleased(MappedInputManager::Button::Up) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Left) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Down) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    if (localPosition.canUpload() && (mappedInput.wasReleased(MappedInputManager::Button::Up) ||
+                                      mappedInput.wasReleased(MappedInputManager::Button::Left) ||
+                                      mappedInput.wasReleased(MappedInputManager::Button::Down) ||
+                                      mappedInput.wasReleased(MappedInputManager::Button::Right))) {
       selectedOption = (selectedOption + 1) % 2;  // Wrap around among 2 options
       requestUpdate();
     }

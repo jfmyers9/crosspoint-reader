@@ -1527,7 +1527,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
   // events still queued.
   if (!KOREADER_STORE.hasCredentials()) {
     activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
-        renderer, mappedInput, epub->getPath(), CrossPointPosition{}, SavedProgressPosition{}, "",
+        renderer, mappedInput, epub->getPath(), LocalSyncPosition{}, SavedProgressPosition{}, "",
         /*pluginEventsOnly=*/true));
     return true;
   }
@@ -1537,9 +1537,9 @@ bool EpubReaderActivity::launchKOReaderSync() {
   const int currentPage = section ? section->currentPage : nextPageNumber;
   const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
 
-  CrossPointPosition localPos = getSyncPosition();
+  const LocalSyncPosition localPosition = getSyncPosition();
   SavedProgressPosition localKoPos;
-  const int tocIdx = epub->getTocIndexForSpineIndex(localPos.spineIndex);
+  const int tocIdx = localPosition.canUpload() ? epub->getTocIndexForSpineIndex(localPosition.position.spineIndex) : -1;
   std::string localChapterName = (tocIdx >= 0) ? epub->getTocItem(tocIdx).title : "";
   const std::string savedEpubPath = epub->getPath();
 
@@ -1564,9 +1564,9 @@ bool EpubReaderActivity::launchKOReaderSync() {
       fcm->releaseSdFontCaches();
     }
     // No rendering may run while the chapter mapper borrows the framebuffer.
-    {
+    if (localPosition.canUpload()) {
       GfxRenderer::FrameBufferLoan loan(renderer);
-      localKoPos = ProgressMapper::toSavedProgress(epub, localPos);
+      localKoPos = ProgressMapper::toSavedProgress(epub, localPosition.position);
     }
     rememberBookOnceRendered();
 #if CROSSPOINT_VECTOR_FONTS
@@ -1577,7 +1577,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
   LOG_DBG("KOSync", "Epub released (heap after: %u)", (unsigned)ESP.getFreeHeap());
 
   activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
-      renderer, mappedInput, savedEpubPath, localPos, std::move(localKoPos), std::move(localChapterName)));
+      renderer, mappedInput, savedEpubPath, localPosition, std::move(localKoPos), std::move(localChapterName)));
   return true;
 }
 
@@ -3716,14 +3716,15 @@ void EpubReaderActivity::prepareForSleep() {
   if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;
   // Sync On Sleep runs after this activity is gone, so hand over the position now.
   // ActivityManager already holds the render lock here; taking it again would deadlock.
-  CrossPointPosition position = getSyncPosition();
-  if (!linkBackStack.hasSyncAnchor() && isAtEndOfBook() && epub->getSpineItemsCount() > 0) {
+  LocalSyncPosition localPosition = getSyncPosition();
+  if (localPosition.source == LocalSyncPosition::Source::Reader && isAtEndOfBook() && epub->getSpineItemsCount() > 0) {
     // The finished screen sits one past the last chapter, which has no size or XPath.
     // Hand over the end of the last chapter instead.
-    position = {epub->getSpineItemsCount() - 1, 1, 2};
-    position.hasResolvedSpineIndex = true;
+    localPosition.position = {epub->getSpineItemsCount() - 1, 1, 2};
+    localPosition.position.hasResolvedSpineIndex = true;
   }
-  syncEngine::noteSleepBook(epub->getPath(), position);
+  syncEngine::noteSleepBook(epub->getPath(),
+                            localPosition.canUpload() ? std::optional{localPosition.position} : std::nullopt);
 }
 
 void EpubReaderActivity::loadCachedBookmarks() {
@@ -3881,9 +3882,10 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   return localPos;
 }
 
-CrossPointPosition EpubReaderActivity::getSyncPosition() const {
+LocalSyncPosition EpubReaderActivity::getSyncPosition() const {
   if (const auto anchor = linkBackStack.syncAnchor()) {
-    return anchor->toCrossPointPosition();
+    const int spineCount = epub->getBookSize() > 0 ? epub->getSpineItemsCount() : 0;
+    return LocalSyncPosition::fromFootnote(anchor->toCrossPointPosition(), spineCount);
   }
-  return getCurrentPosition();
+  return {getCurrentPosition()};
 }
