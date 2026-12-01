@@ -14,7 +14,7 @@
 namespace {
 struct SleepBook {
   std::string path;
-  CrossPointPosition position;
+  std::optional<CrossPointPosition> position;
   KOReaderProgress progress;  // filled by prepareSleepSync()
 };
 // Lives only between the reader's pre-sleep hook and syncOnSleep().
@@ -76,7 +76,7 @@ KOReaderProgress syncEngine::localProgress(const std::string& documentHash, cons
   return progress;
 }
 
-void syncEngine::noteSleepBook(const std::string& bookPath, const CrossPointPosition& position) {
+void syncEngine::noteSleepBook(const std::string& bookPath, std::optional<CrossPointPosition> position) {
   sleepBook = SleepBook{bookPath, position, {}};
 }
 
@@ -88,6 +88,7 @@ bool syncEngine::sleepSyncPending() { return sleepBook.has_value(); }
 
 bool syncEngine::prepareSleepSync() {
   if (!sleepBook) return false;
+  if (!sleepBook->position) return true;
   // Metadata only, as the manual sync does: no CSS, and no cache rebuild when it is missing.
   auto epub = std::make_shared<Epub>(sleepBook->path, "/.crosspoint");
   epub->setupCacheDir();
@@ -96,8 +97,9 @@ bool syncEngine::prepareSleepSync() {
     sleepBook.reset();
     return false;
   }
-  sleepBook->progress = localProgress("", sleepBook->path, epub.get(), sleepBook->position,
-                                      ProgressMapper::toSavedProgress(epub, sleepBook->position));
+  const CrossPointPosition& position = *sleepBook->position;
+  sleepBook->progress =
+      localProgress("", sleepBook->path, epub.get(), position, ProgressMapper::toSavedProgress(epub, position));
   return true;
 }
 
@@ -111,6 +113,10 @@ void syncEngine::syncOnSleep() {
   const Pull remote = pull(book.path, false);
   if (remote.documentHash.empty() || !remote.extensionsSynced) {
     LOG_ERR("SYNC", "Sync on sleep: stopped before progress");
+    return;
+  }
+  if (!book.position) {
+    LOG_INF("SYNC", "Sync on sleep: main-text position unavailable, skipping progress upload");
     return;
   }
   // Never move the server backwards without the user: a further remote position waits for a manual sync.

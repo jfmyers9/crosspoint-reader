@@ -318,5 +318,5 @@ class EpubReaderActivity final : public ReaderActivity {
 
   ScreenshotInfo getScreenshotInfo() const override;
   CrossPointPosition getCurrentPosition() const;
-  CrossPointPosition getSyncPosition() const;
+  LocalSyncPosition getSyncPosition() const;
 };

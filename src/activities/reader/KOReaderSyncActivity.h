@@ -23,7 +23,7 @@
 class KOReaderSyncActivity final : public Activity, private UiAppHost {
  public:
   explicit KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& epubPath,
-                                CrossPointPosition localPosition, SavedProgressPosition localKoPos,
+                                LocalSyncPosition localPosition, SavedProgressPosition localKoPos,
                                 std::string localChapterName, const bool pluginEventsOnly = false);
 
   void onEnter() override;
@@ -41,6 +41,7 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
     UPLOADING,
     UPLOAD_COMPLETE,
     SYNC_COMPLETE,
+    SYNC_DEFERRED,
     NO_REMOTE_PROGRESS,
     SYNC_FAILED,
     NO_CREDENTIALS
@@ -49,7 +50,7 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
   std::shared_ptr<Epub> epub;  // null until lazy-loaded after TLS in performSync()
   std::string epubPath;
   std::string localChapterName;
-  CrossPointPosition localPosition;
+  LocalSyncPosition localPosition;
 
   State state = WIFI_SELECTION;
   std::string statusMessage;
@@ -92,6 +93,7 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
   bool smartSyncEnabled() const;
   void markAutoReturn();
   void completeAlreadySynced();
+  void deferProgressSync();
   void ensureEpubLoaded();
   void saveProgressAndReturn(int spineIndex, int page);
   void returnToReader();

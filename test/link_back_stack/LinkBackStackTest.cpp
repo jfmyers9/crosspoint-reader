@@ -34,6 +34,9 @@ TEST(LinkBackStackTest, EmptyStackUsesLivePosition) {
   EXPECT_EQ(synced.totalPages, 40);
   EXPECT_TRUE(synced.hasVisibleTextOffset);
   EXPECT_EQ(synced.visibleTextOffset, 1234u);
+  const LocalSyncPosition progress{synced};
+  EXPECT_TRUE(progress.canUpload());
+  EXPECT_TRUE(progress.canApplyRemoteAutomatically());
 
   uint8_t buf[LinkBackStack::MAX_SERIALIZED_BYTES] = {};
   EXPECT_EQ(stack.serialize(buf, sizeof(buf)), 0u);
@@ -259,6 +262,7 @@ TEST(LinkBackStackTest, LegacyV1DeserializeMarksUnmappedUntilHydrated) {
   EXPECT_FALSE(unhydrated.hasParagraphIndex);
   EXPECT_TRUE(unhydrated.hasResolvedSpineIndex);
   EXPECT_FALSE(unhydrated.hasMappedPage);
+  EXPECT_FALSE(LocalSyncPosition::fromFootnote(unhydrated, 40).canUpload());
 
   const auto remoteSameSpineLaterPct = makePosition(5, 10, 40, 3800, true);
   EXPECT_EQ(compareProgress(unhydrated, 0.20f, remoteSameSpineLaterPct, 0.24f), ProgressComparison::RemoteAhead);
@@ -270,6 +274,9 @@ TEST(LinkBackStackTest, LegacyV1DeserializeMarksUnmappedUntilHydrated) {
   const auto hydrated = stack.syncPosition(makePosition(30, 20, 95, 9999, true));
   EXPECT_TRUE(hydrated.hasMappedPage);
   EXPECT_EQ(compareProgress(hydrated, 0.25f, remoteSameSpineLaterPct, 0.24f), ProgressComparison::LocalAhead);
+  const auto progress = LocalSyncPosition::fromFootnote(hydrated, 40);
+  EXPECT_TRUE(progress.canUpload());
+  EXPECT_FALSE(progress.canApplyRemoteAutomatically());
 }
 
 TEST(LinkBackStackTest, RejectsInvalidOrCorruptSerializedData) {
@@ -312,4 +319,31 @@ TEST(LinkBackStackTest, ProgressComparisonUsesMainTextRootWhileInFootnote) {
   EXPECT_EQ(compareProgress(localForSync, 0.25f, remoteSame, 0.25f), ProgressComparison::Synchronized);
   EXPECT_EQ(compareProgress(localForSync, 0.25f, remoteBehind, 0.20f), ProgressComparison::LocalAhead);
   EXPECT_EQ(compareProgress(localForSync, 0.25f, remoteAhead, 0.35f), ProgressComparison::RemoteAhead);
+}
+
+TEST(LinkBackStackTest, RestoredInvalidSyncAnchorStillSupportsBack) {
+  LinkBackStack stack;
+  ASSERT_TRUE(stack.followLink(makePosition(40, 105, 0, 20892, true), 29));
+  uint8_t saved[LinkBackStack::MAX_SERIALIZED_BYTES] = {};
+  const size_t size = stack.serialize(saved, sizeof(saved));
+
+  LinkBackStack restored;
+  ASSERT_TRUE(restored.deserialize(saved, size, 50));
+  const auto anchor = restored.syncAnchor();
+  ASSERT_TRUE(anchor.has_value());
+  const auto progress = LocalSyncPosition::fromFootnote(anchor->toCrossPointPosition(), 50);
+  EXPECT_FALSE(progress.canUpload());
+  EXPECT_FALSE(progress.canApplyRemoteAutomatically());
+
+  const auto back = restored.pop();
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->spineIndex, 40);
+  EXPECT_EQ(back->pageNumber, 105);
+  EXPECT_TRUE(restored.empty());
+}
+
+TEST(LinkBackStackTest, FootnoteSyncRequiresAnInRangeSpineAndPage) {
+  EXPECT_TRUE(LocalSyncPosition::fromFootnote(makePosition(4, 0, 1), 5).canUpload());
+  EXPECT_FALSE(LocalSyncPosition::fromFootnote(makePosition(4, 1, 1), 5).canUpload());
+  EXPECT_FALSE(LocalSyncPosition::fromFootnote(makePosition(5, 0, 1), 5).canUpload());
 }

@@ -1,12 +1,12 @@
 #pragma once
 
+#include <CrossPointPosition.h>
 #include <KOReaderSyncClient.h>
 
 #include <optional>
 #include <string>
 
 class Epub;
-struct CrossPointPosition;
 struct SavedProgressPosition;
 
 // One sync of one book with the configured server.
@@ -46,9 +46,9 @@ KOReaderSyncClient::Error push(const KOReaderProgress& progress);
 KOReaderProgress localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
                                const CrossPointPosition& position, const SavedProgressPosition& saved);
 
-// Sync On Sleep. The reader records its book and position before sleep starts;
-// syncOnSleep() runs after the reader has closed, when its memory is free.
-void noteSleepBook(const std::string& bookPath, const CrossPointPosition& position);
+// Sync On Sleep. The reader records its book and any usable progress position
+// before it closes. A missing position still permits syncing extensions.
+void noteSleepBook(const std::string& bookPath, std::optional<CrossPointPosition> position);
 // The reader may move a finished book while it closes; the recorded path follows it.
 void sleepBookMoved(const std::string& from, const std::string& to);
 bool sleepSyncPending();
